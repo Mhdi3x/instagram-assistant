@@ -1031,7 +1031,20 @@ export function createApp() {
     )
       return c.json({ error: 'Invalid signature.' }, 403)
 
-    await processWebhook(c.env, target, payload)
+    // Meta wants an answer in seconds and re-sends a delivery it thinks was
+    // slow. Parse the events now, then answer at once and do the slow part
+    // (AI + Graph API) after the response.
+    const running = processIncoming(
+      c.env,
+      target,
+      collectIncoming(target, payload),
+    )
+    try {
+      c.executionCtx.waitUntil(running)
+    } catch {
+      // No Worker ExecutionContext (tests, scripts): finish inside the request.
+      await running
+    }
     return c.json({ received: true })
   })
 
@@ -1074,11 +1087,11 @@ type MetaPayload = {
   }[]
 }
 
-async function processWebhook(
-  env: Env,
+/** Turns a verified webhook body into the events the pipeline understands. */
+function collectIncoming(
   workspace: WorkspaceRow,
   payload: MetaPayload,
-): Promise<void> {
+): Incoming[] {
   const incoming: Incoming[] = []
   for (const entry of payload.entry ?? []) {
     for (const event of entry.messaging ?? []) {
@@ -1111,7 +1124,15 @@ async function processWebhook(
       })
     }
   }
+  return incoming
+}
 
+/** Answers every event in turn; one failure never stops the rest. */
+async function processIncoming(
+  env: Env,
+  workspace: WorkspaceRow,
+  incoming: Incoming[],
+): Promise<void> {
   for (const event of incoming) {
     try {
       await handleIncoming(env, workspace, event)

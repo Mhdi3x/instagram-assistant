@@ -143,6 +143,10 @@ function matchedRule(
   )
 }
 
+/** Both unique indexes (conversation and message) report a duplicate this way. */
+const isUniqueViolation = (error: unknown): boolean =>
+  error instanceof Error && /unique constraint/i.test(error.message)
+
 /** The single entry point for every inbound comment, story reply or DM. */
 export async function handleIncoming(
   env: Env,
@@ -167,24 +171,32 @@ export async function handleIncoming(
     .first<{ id: string }>()
   if (duplicate) return { ...empty, status: 'duplicate' }
 
-  const conversationId = await upsertConversation(
-    db,
-    workspace.id,
-    channel,
-    incoming.fromId,
-    incoming.username,
-  )
-  await insertMessage(db, {
-    workspaceId: workspace.id,
-    conversationId,
-    direction: 'in',
-    channel,
-    text,
-    status: 'received',
-    targetId:
-      incoming.kind === 'comment' ? incoming.externalId : incoming.fromId,
-    externalId: incoming.externalId,
-  })
+  let conversationId: string
+  try {
+    conversationId = await upsertConversation(
+      db,
+      workspace.id,
+      channel,
+      incoming.fromId,
+      incoming.username,
+    )
+    await insertMessage(db, {
+      workspaceId: workspace.id,
+      conversationId,
+      direction: 'in',
+      channel,
+      text,
+      status: 'received',
+      targetId:
+        incoming.kind === 'comment' ? incoming.externalId : incoming.fromId,
+      externalId: incoming.externalId,
+    })
+  } catch (error) {
+    // Two deliveries of the same event can arrive at the same time. The unique
+    // indexes let only one of them store the message; the other stops here.
+    if (isUniqueViolation(error)) return { ...empty, status: 'duplicate' }
+    throw error
+  }
 
   const settings = await loadSettings(db, workspace.id)
   const skip = async (reason: string): Promise<PipelineResult> => {

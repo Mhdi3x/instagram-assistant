@@ -443,8 +443,13 @@ test('webhook events require a valid Meta signature and are deduplicated', async
   const signature = createHmac('sha256', 'test-secret')
     .update(payload)
     .digest('hex')
-  const signed = (body: string) =>
-    app.request(
+  const pending: Promise<unknown>[] = []
+  const executionCtx = {
+    waitUntil: (promise: Promise<unknown>) => pending.push(promise),
+    passThroughOnException: () => undefined,
+  } as unknown as ExecutionContext
+  const signed = async (body: string) => {
+    const response = await app.request(
       `${ORIGIN}/webhook/instagram`,
       {
         method: 'POST',
@@ -455,13 +460,95 @@ test('webhook events require a valid Meta signature and are deduplicated', async
         body,
       },
       env,
+      executionCtx,
     )
+    // The route answers first; the reply work runs after it.
+    await Promise.all(pending)
+    return response
+  }
   expect((await signed(payload)).status).toBe(200)
+  // The work went to the runtime instead of blocking the answer.
+  expect(pending).toHaveLength(1)
 
   const before = await json<{ stats: Stats }>(await call('/api/stats'))
   expect((await signed(payload)).status).toBe(200)
   const after = await json<{ stats: Stats }>(await call('/api/stats'))
   expect(after.stats.inbound).toBe(before.stats.inbound)
+})
+
+test('two identical deliveries that arrive together answer only once', async () => {
+  await settingsPatch({
+    enabled: true,
+    replyMode: 'auto',
+    autoComments: true,
+    autoPrivateReplies: true,
+    businessHoursEnabled: false,
+  })
+  const payload = JSON.stringify({
+    object: 'instagram',
+    entry: [
+      {
+        id: '17841400000000000',
+        time: 1_760_000_100,
+        changes: [
+          {
+            field: 'comments',
+            value: {
+              id: 'comment-race',
+              text: 'سلام موجوده؟',
+              from: { id: 'igsid-race', username: 'racer' },
+            },
+          },
+        ],
+      },
+    ],
+  })
+  const signature = createHmac('sha256', 'test-secret')
+    .update(payload)
+    .digest('hex')
+  const pending: Promise<unknown>[] = []
+  const executionCtx = {
+    waitUntil: (promise: Promise<unknown>) => pending.push(promise),
+    passThroughOnException: () => undefined,
+  } as unknown as ExecutionContext
+  const deliver = () =>
+    app.request(
+      `${ORIGIN}/webhook/instagram`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-hub-signature-256': `sha256=${signature}`,
+        },
+        body: payload,
+      },
+      env,
+      executionCtx,
+    )
+
+  // Meta sends the same event again when its first call looks slow.
+  const answered = await Promise.all([deliver(), deliver()])
+  expect(answered.map((response) => response.status)).toEqual([200, 200])
+  expect(pending).toHaveLength(2)
+  await Promise.all(pending)
+
+  const conversations = await json<{ conversations: Conversation[] }>(
+    await call('/api/conversations'),
+  )
+  const mine = conversations.conversations.filter(
+    (conversation) => conversation.participantName === 'racer',
+  )
+  expect(mine).toHaveLength(1)
+
+  const thread = await json<{ messages: Message[] }>(
+    await call(`/api/conversations/${mine[0]!.id}`),
+  )
+  expect(
+    thread.messages.filter((message) => message.direction === 'in'),
+  ).toHaveLength(1)
+  expect(
+    thread.messages.filter((message) => message.direction === 'out'),
+  ).toHaveLength(2)
 })
 
 test('the owner can add a second admin who signs in and manages the assistant', async () => {

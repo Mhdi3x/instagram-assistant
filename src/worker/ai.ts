@@ -96,7 +96,10 @@ export async function generateReply(
   input: GenerateInput,
 ): Promise<string | null> {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 20_000)
+  // A webhook answer runs in the background, and the runtime keeps that work
+  // alive for about 30 seconds. A comment needs two replies, so each call gets
+  // a short budget until the fallback text takes over.
+  const timer = setTimeout(() => controller.abort(), 12_000)
   try {
     const response = await fetch(`${input.config.baseUrl}/chat/completions`, {
       method: 'POST',
