@@ -1,8 +1,14 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { Miniflare } from 'miniflare'
+import { PASSWORD_ITERATIONS } from '../src/worker/admin'
 import { createApp } from '../src/worker/app'
 import type { Env } from '../src/worker/auth'
 import type { AdminAccount } from '../src/shared/types'
+
+test('the password hash stays under the production PBKDF2 cap', () => {
+  // Cloudflare Workers refuses above 100,000 rounds; local workerd does not.
+  expect(PASSWORD_ITERATIONS).toBeLessThanOrEqual(100_000)
+})
 
 const ORIGIN = 'https://panel.example.test'
 

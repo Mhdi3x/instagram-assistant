@@ -4,7 +4,12 @@ export const SESSION_COOKIE = 'ia_admin'
 export const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000
 export const MAX_ADMINS = 5
 
-const PASSWORD_ITERATIONS = 210_000
+/**
+ * Cloudflare Workers rejects PBKDF2 above 100,000 rounds in production. Local
+ * workerd and the tests remove that cap, so a higher value only fails on the
+ * live site (the hash throws before anything is stored). Do not raise it.
+ */
+export const PASSWORD_ITERATIONS = 100_000
 const THROTTLE_WINDOW_MS = 15 * 60 * 1000
 const MAX_FAILURES = 8
 
@@ -121,7 +126,12 @@ export async function verifyPassword(
   const salt = fromBase64(saltRaw)
   const expected = fromBase64(hashRaw)
   if (!salt?.length || !expected) return false
-  return sameBytes(await derive(password, salt, iterations), expected)
+  try {
+    return sameBytes(await derive(password, salt, iterations), expected)
+  } catch {
+    // A stored count the runtime refuses should reject the login, not crash it.
+    return false
+  }
 }
 
 export function normalizeUsername(raw: string): string {
