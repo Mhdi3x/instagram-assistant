@@ -389,6 +389,47 @@ export function createApp() {
     await next()
   })
 
+  // Owner-only check of the AI provider, behind the panel login. It answers
+  // with the real status the provider sends, so a failing key, region or quota
+  // is visible in the panel. The key itself is never part of the answer.
+  app.get('/api/diag-ai', async (c) => {
+    const ai = aiConfig(c.env)
+    if (!ai) return c.json({ configured: false }, 200)
+    const started = Date.now()
+    try {
+      const response = await fetch(`${ai.baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${ai.apiKey}`,
+        },
+        body: JSON.stringify({
+          model: ai.model,
+          max_tokens: 20,
+          messages: [{ role: 'user', content: 'Say OK.' }],
+        }),
+      })
+      return c.json({
+        configured: true,
+        baseUrl: ai.baseUrl,
+        model: ai.model,
+        status: response.status,
+        retryAfter: response.headers.get('retry-after'),
+        ms: Date.now() - started,
+        body: (await response.text()).slice(0, 400),
+      })
+    } catch (error) {
+      return c.json({
+        configured: true,
+        baseUrl: ai.baseUrl,
+        model: ai.model,
+        status: null,
+        ms: Date.now() - started,
+        error: error instanceof Error ? error.message : 'unknown error',
+      })
+    }
+  })
+
   const workspaceState = (c: Context<AppContext>): WorkspaceState => {
     const workspace = c.get('workspace')
     const settings = c.get('settings')
