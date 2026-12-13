@@ -3,6 +3,8 @@
   "name": "instagram-assistant",
   "main": "src/worker/index.ts",
   "compatibility_date": "2026-11-11",
+  // Every hour the Worker checks the AI provider and stores the result.
+  "triggers": { "crons": ["0 * * * *"] },
   "assets": {
     "binding": "ASSETS",
     "run_worker_first": true,

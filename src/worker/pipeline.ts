@@ -6,11 +6,13 @@ import type {
   Settings,
 } from '../shared/types'
 import type { Env } from './auth'
-import { aiConfig, generateReply, type ReplyPurpose } from './ai'
+import { aiConfig, generateReply, modelRejected, type AiCheck, type ReplyPurpose } from './ai'
 import {
   insertMessage,
   loadSettings,
   logActivity,
+  saveAiQuota,
+  saveAiStatus,
   type WorkspaceRow,
 } from './db'
 import {
@@ -294,16 +296,41 @@ export async function handleIncoming(
 
   for (const target of targets) {
     let body = offline || canned?.answer.trim() || ''
-    if (!body && config)
-      body =
-        (await generateReply({
-          config,
-          settings,
-          knowledge: knowledge.results,
-          history,
-          inbound: text,
-          purpose: target.purpose,
-        })) ?? ''
+    let failure: AiCheck | null = null
+    if (!body && config) {
+      const generated = await generateReply({
+        config,
+        settings,
+        knowledge: knowledge.results,
+        history,
+        inbound: text,
+        purpose: target.purpose,
+      })
+      body = generated.text ?? ''
+      failure = generated.failure
+      if (generated.quota) await saveAiQuota(db, workspace.id, generated.quota)
+    }
+    if (failure) {
+      await saveAiStatus(db, workspace.id, {
+        ok: failure.ok,
+        status: failure.status,
+        message: failure.message,
+        model: failure.model,
+      })
+    }
+    // A wrong model name is not a temporary problem. Stop here and show it in
+    // the panel, instead of sending the fallback text as if all was fine.
+    if (!body && failure && modelRejected(failure)) {
+      replies.push({
+        action: target.action,
+        status: 'skipped',
+        text: '',
+        error: settings.aiModel.trim()
+          ? `مدل «${failure.model}» که در تنظیمات ذخیره شده برای این ارائه‌دهنده معتبر نیست. فیلد مدل را خالی کنید یا نام درست را بگذارید.`
+          : `مدل پیش‌فرض سرور «${failure.model}» برای این ارائه‌دهنده معتبر نیست. مدل سرویس در Sites → Secrets باید عوض شود.`,
+      })
+      continue
+    }
     if (!body) body = settings.fallbackReply.trim()
     if (!body) {
       replies.push({

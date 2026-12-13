@@ -1,4 +1,4 @@
-import { createApp } from './app'
+import { createApp, runAiChecks } from './app'
 import type { Env } from './auth'
 
 const app = createApp()
@@ -19,5 +19,13 @@ export default {
         },
       )
     }
+  },
+  /** The hourly trigger in `wrangler.jsonc` checks the AI provider. */
+  async scheduled(
+    _event: ScheduledController,
+    env: Env,
+    ctx: ExecutionContext,
+  ): Promise<void> {
+    ctx.waitUntil(runAiChecks(env))
   },
 }

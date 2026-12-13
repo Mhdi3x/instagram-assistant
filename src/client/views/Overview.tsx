@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { PipelineResult, Settings, Stats, WorkspaceState } from '../../shared/types'
-import { CHANNEL_LABELS, request, send } from '../api'
+import { CHANNEL_LABELS, formatTime, request, send } from '../api'
 import { Badge, Button, Card, Notice, Toggle } from '../ui'
 
 const EMPTY_STATS: Stats = {
@@ -62,6 +62,9 @@ export function Overview({
   }, [version])
 
   const settings = workspace.settings
+  const lastCheck = workspace.ai.lastCheck
+  const quota = workspace.ai.quota
+  const quotaEmpty = quota?.requestsRemaining === 0
 
   async function toggle(key: keyof Settings, value: boolean) {
     setBusy(true)
@@ -101,6 +104,27 @@ export function Overview({
   return (
     <div className="stack">
       {error && <Notice tone="danger">{error}</Notice>}
+
+      {lastCheck && !lastCheck.ok && (
+        <Notice tone="danger">
+          هوش مصنوعی خطا می‌دهد: کد <b dir="ltr">{lastCheck.status ?? 'بی‌پاسخ'}</b>
+          {' — '}
+          {lastCheck.message || 'بدون توضیح'} (آخرین بررسی: {formatTime(lastCheck.at)}).
+          پاسخ‌ها فعلاً از «متن جایگزین» ساخته می‌شوند.{' '}
+        </Notice>
+      )}
+      {quotaEmpty && (
+        <Notice tone="danger">
+          سهمیهٔ درخواست ارائه‌دهنده تمام شد. تا بازنشانی، پاسخ‌ها از «متن جایگزین» ساخته
+          می‌شوند.
+        </Notice>
+      )}
+      {!workspace.ai.configured && (
+        <Notice tone="info">
+          کلید هوش مصنوعی تنظیم نشده است. پاسخ‌ها از قواعد کلیدواژه یا «متن جایگزین» ساخته
+          می‌شوند.
+        </Notice>
+      )}
 
       <div className="stat-grid">
         <div className="stat">
@@ -156,9 +180,19 @@ export function Overview({
                 ? `متصل: @${workspace.connection.igUsername || workspace.connection.igUserId}`
                 : 'اینستاگرام متصل نیست'}
             </Badge>
-            <Badge tone={workspace.ai.configured ? 'ok' : 'warn'}>
+            <Badge
+              tone={
+                !workspace.ai.configured
+                  ? 'warn'
+                  : lastCheck && !lastCheck.ok
+                    ? 'danger'
+                    : 'ok'
+              }
+            >
               {workspace.ai.configured
-                ? `هوش مصنوعی آماده (${workspace.ai.model})`
+                ? lastCheck && !lastCheck.ok
+                  ? `هوش مصنوعی: خطا (کد ${lastCheck.status ?? 'بی‌پاسخ'})`
+                  : `هوش مصنوعی آماده (${workspace.ai.model})`
                 : 'کلید هوش مصنوعی تنظیم نشده'}
             </Badge>
             <Badge tone={settings.replyMode === 'auto' ? 'accent' : 'muted'}>

@@ -1,16 +1,13 @@
 import type {
+  AiQuota,
   Channel,
   Conversation,
   KnowledgeEntry,
-  Language,
-  LoginType,
   Message,
   MessageAction,
   MessageDirection,
   MessageStatus,
-  ReplyMode,
   Rule,
-  RuleKind,
   Settings,
 } from '../shared/types'
 
@@ -148,6 +145,24 @@ const schema = [
     status TEXT NOT NULL,
     detail TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS ai_status (
+    workspace_id TEXT PRIMARY KEY,
+    ok INTEGER NOT NULL DEFAULT 0,
+    status INTEGER,
+    message TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    checked_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS ai_quota (
+    workspace_id TEXT PRIMARY KEY,
+    requests_limit INTEGER,
+    requests_remaining INTEGER,
+    tokens_limit INTEGER,
+    tokens_remaining INTEGER,
+    reset_requests TEXT NOT NULL DEFAULT '',
+    reset_tokens TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL
   )`,
 ]
 
@@ -351,6 +366,128 @@ export async function saveSettings(
       Date.now(),
     )
     .run()
+}
+
+/** The newest answer of the AI provider, shown in the panel AI card. */
+export type AiStatus = {
+  ok: boolean
+  status: number | null
+  message: string
+  model: string
+  at: number
+}
+
+export async function saveAiStatus(
+  db: D1Database,
+  workspaceId: string,
+  status: { ok: boolean; status: number | null; message: string; model: string },
+): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO ai_status (workspace_id, ok, status, message, model, checked_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(workspace_id) DO UPDATE SET
+         ok = excluded.ok,
+         status = excluded.status,
+         message = excluded.message,
+         model = excluded.model,
+         checked_at = excluded.checked_at`,
+    )
+    .bind(
+      workspaceId,
+      status.ok ? 1 : 0,
+      status.status,
+      status.message.slice(0, 400),
+      status.model.slice(0, 120),
+      Date.now(),
+    )
+    .run()
+}
+
+export async function loadAiStatus(
+  db: D1Database,
+  workspaceId: string,
+): Promise<AiStatus | null> {
+  const row = await db
+    .prepare('SELECT * FROM ai_status WHERE workspace_id = ?')
+    .bind(workspaceId)
+    .first<{
+      ok: number
+      status: number | null
+      message: string
+      model: string
+      checked_at: number
+    }>()
+  if (!row) return null
+  return {
+    ok: row.ok === 1,
+    status: row.status,
+    message: row.message,
+    model: row.model,
+    at: row.checked_at,
+  }
+}
+
+/** Saves the remaining allowance the provider reported. */
+export async function saveAiQuota(
+  db: D1Database,
+  workspaceId: string,
+  quota: AiQuota,
+): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO ai_quota (
+        workspace_id, requests_limit, requests_remaining, tokens_limit,
+        tokens_remaining, reset_requests, reset_tokens, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(workspace_id) DO UPDATE SET
+        requests_limit = excluded.requests_limit,
+        requests_remaining = excluded.requests_remaining,
+        tokens_limit = excluded.tokens_limit,
+        tokens_remaining = excluded.tokens_remaining,
+        reset_requests = excluded.reset_requests,
+        reset_tokens = excluded.reset_tokens,
+        updated_at = excluded.updated_at`,
+    )
+    .bind(
+      workspaceId,
+      quota.requestsLimit,
+      quota.requestsRemaining,
+      quota.tokensLimit,
+      quota.tokensRemaining,
+      quota.resetRequests.slice(0, 40),
+      quota.resetTokens.slice(0, 40),
+      quota.at,
+    )
+    .run()
+}
+
+export async function loadAiQuota(
+  db: D1Database,
+  workspaceId: string,
+): Promise<AiQuota | null> {
+  const row = await db
+    .prepare('SELECT * FROM ai_quota WHERE workspace_id = ?')
+    .bind(workspaceId)
+    .first<{
+      requests_limit: number | null
+      requests_remaining: number | null
+      tokens_limit: number | null
+      tokens_remaining: number | null
+      reset_requests: string
+      reset_tokens: string
+      updated_at: number
+    }>()
+  if (!row) return null
+  return {
+    requestsLimit: row.requests_limit,
+    requestsRemaining: row.requests_remaining,
+    tokensLimit: row.tokens_limit,
+    tokensRemaining: row.tokens_remaining,
+    resetRequests: row.reset_requests,
+    resetTokens: row.reset_tokens,
+    at: row.updated_at,
+  }
 }
 
 export type KnowledgeRow = {

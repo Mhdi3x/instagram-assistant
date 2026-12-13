@@ -119,6 +119,25 @@ function App() {
     }
   }, [])
 
+  // The AI provider is checked once an hour, and at once when the panel opens
+  // and the newest check is older than an hour. The Worker trigger does the
+  // same while nobody has the panel open.
+  useEffect(() => {
+    if (!workspace?.ai.configured) return
+    const runCheck = async () => {
+      try {
+        await request<unknown>('/api/diag-ai')
+        await load()
+      } catch {
+        // The AI card shows the failure; this background check stays quiet.
+      }
+    }
+    if (Date.now() - (workspace.ai.lastCheck?.at ?? 0) > 60 * 60 * 1000)
+      void runCheck()
+    const timer = setInterval(() => void runCheck(), 60 * 60 * 1000)
+    return () => clearInterval(timer)
+  }, [workspace?.ai.configured, workspace?.ai.lastCheck?.at, load])
+
   const afterAuth = useCallback(async () => {
     setError('')
     try {
@@ -243,6 +262,8 @@ function App() {
             </Badge>
           </div>
         </header>
+
+        {error && <Notice tone="danger">{error}</Notice>}
 
         {view === 'overview' && (
           <Overview

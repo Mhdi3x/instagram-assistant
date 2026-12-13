@@ -5,6 +5,7 @@ import { createApp } from '../src/worker/app'
 import type { Env } from '../src/worker/auth'
 import type {
   AdminAccount,
+  AiQuota,
   Conversation,
   Message,
   PipelineResult,
@@ -642,4 +643,62 @@ test('wrong passwords fail and an owner can reset another admin', async () => {
       })
     ).status,
   ).toBe(200)
+})
+
+test('the provider check keeps the remaining allowance from the answer headers', async () => {
+  const server = Bun.serve({
+    port: 0,
+    fetch: () =>
+      Response.json(
+        { choices: [{ message: { content: 'OK' } }] },
+        {
+          headers: {
+            'x-ratelimit-limit-requests': '1000',
+            'x-ratelimit-remaining-requests': '997',
+            'x-ratelimit-limit-tokens': '20000',
+            'x-ratelimit-remaining-tokens': '19750',
+            'x-ratelimit-reset-requests': '2m59.56s',
+          },
+        },
+      ),
+  })
+  const keyed: Env = {
+    ...env,
+    OPENAI_API_KEY: 'test-key',
+    OPENAI_BASE_URL: `http://127.0.0.1:${server.port}/v1`,
+    OPENAI_MODEL: 'test-model',
+  }
+  try {
+    const response = await app.request(
+      `${ORIGIN}/api/diag-ai`,
+      { headers: { Cookie: cookie, Origin: ORIGIN } },
+      keyed,
+    )
+    expect(response.status).toBe(200)
+    const check = await json<{
+      ok: boolean
+      status: number | null
+      model: string
+      quota: AiQuota | null
+    }>(response)
+    expect(check).toMatchObject({ ok: true, status: 200, model: 'test-model' })
+    expect(check.quota).toMatchObject({
+      requestsLimit: 1000,
+      requestsRemaining: 997,
+      tokensRemaining: 19750,
+      resetRequests: '2m59.56s',
+    })
+
+    const state = await json<WorkspaceState>(
+      await app.request(
+        `${ORIGIN}/api/workspace`,
+        { headers: { Cookie: cookie, Origin: ORIGIN } },
+        keyed,
+      ),
+    )
+    expect(state.ai.lastCheck?.ok).toBe(true)
+    expect(state.ai.quota?.requestsRemaining).toBe(997)
+  } finally {
+    server.stop(true)
+  }
 })

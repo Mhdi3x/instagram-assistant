@@ -33,18 +33,22 @@ import {
   verifyPassword,
   type AdminRow,
 } from './admin'
-import { aiConfig } from './ai'
+import { aiConfig, checkProvider, modelFor, modelRejected } from './ai'
 import { appOrigin, isLocalRequest, type Env } from './auth'
 import {
   ensureSchema,
   ensureWorkspace,
   insertMessage,
+  loadAiQuota,
+  loadAiStatus,
   loadSettings,
   logActivity,
   mapConversation,
   mapKnowledge,
   mapMessage,
   mapRule,
+  saveAiQuota,
+  saveAiStatus,
   saveSettings,
   type ConversationRow,
   type KnowledgeRow,
@@ -394,43 +398,38 @@ export function createApp() {
   // is visible in the panel. The key itself is never part of the answer.
   app.get('/api/diag-ai', async (c) => {
     const ai = aiConfig(c.env)
-    if (!ai) return c.json({ configured: false }, 200)
-    const started = Date.now()
-    try {
-      const response = await fetch(`${ai.baseUrl}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${ai.apiKey}`,
-        },
-        body: JSON.stringify({
-          model: ai.model,
-          max_tokens: 20,
-          messages: [{ role: 'user', content: 'Say OK.' }],
-        }),
-      })
-      return c.json({
-        configured: true,
-        baseUrl: ai.baseUrl,
-        model: ai.model,
-        status: response.status,
-        retryAfter: response.headers.get('retry-after'),
-        ms: Date.now() - started,
-        body: (await response.text()).slice(0, 400),
-      })
-    } catch (error) {
-      return c.json({
-        configured: true,
-        baseUrl: ai.baseUrl,
-        model: ai.model,
-        status: null,
-        ms: Date.now() - started,
-        error: error instanceof Error ? error.message : 'unknown error',
-      })
-    }
+    if (!ai) return c.json({ configured: false, ok: false }, 200)
+    const model = modelFor(c.get('settings'), ai)
+    const check = await checkProvider(ai, model)
+    await saveAiStatus(c.get('db'), c.get('workspace').id, {
+      ok: check.ok,
+      status: check.status,
+      message: check.ok ? '' : check.message,
+      model,
+    })
+    if (check.quota) await saveAiQuota(c.get('db'), c.get('workspace').id, check.quota)
+    return c.json({
+      configured: true,
+      ok: check.ok,
+      status: check.status,
+      baseUrl: check.baseUrl,
+      model,
+      savedModel: c.get('settings').aiModel,
+      message: check.ok ? '' : check.message,
+      modelRejected: modelRejected(check),
+      rejectedSource: modelRejected(check)
+        ? c.get('settings').aiModel.trim()
+          ? 'saved'
+          : 'server'
+        : null,
+      ms: check.ms,
+      quota: check.quota,
+    })
   })
 
-  const workspaceState = (c: Context<AppContext>): WorkspaceState => {
+  const workspaceState = async (
+    c: Context<AppContext>,
+  ): Promise<WorkspaceState> => {
     const workspace = c.get('workspace')
     const settings = c.get('settings')
     const ai = aiConfig(c.env)
@@ -449,8 +448,11 @@ export function createApp() {
       },
       ai: {
         configured: Boolean(ai),
-        model: settings.aiModel || ai?.model || '',
+        model: ai ? modelFor(settings, ai) : '',
+        savedModel: settings.aiModel,
         baseUrl: ai?.baseUrl ?? '',
+        lastCheck: await loadAiStatus(c.get('db'), workspace.id),
+        quota: await loadAiQuota(c.get('db'), workspace.id),
       },
       webhook: {
         path: '/webhook/instagram',
@@ -460,7 +462,7 @@ export function createApp() {
     }
   }
 
-  app.get('/api/workspace', (c) => c.json(workspaceState(c)))
+  app.get('/api/workspace', async (c) => c.json(await workspaceState(c)))
 
   app.put('/api/settings', async (c) => {
     const body = await c.req.json().catch(() => null)
@@ -521,7 +523,7 @@ export function createApp() {
       .bind(workspace.id)
       .first<WorkspaceRow>()
     c.set('workspace', updated ?? workspace)
-    return c.json(workspaceState(c))
+    return c.json(await workspaceState(c))
   })
 
   app.delete('/api/connection', async (c) => {
@@ -545,7 +547,7 @@ export function createApp() {
       app_secret: null,
       connected_at: null,
     })
-    return c.json(workspaceState(c))
+    return c.json(await workspaceState(c))
   })
 
   app.get('/api/knowledge', async (c) => {
@@ -1098,6 +1100,28 @@ export function createApp() {
     c.json({ error: 'خطایی رخ داد. لطفاً دوباره تلاش کنید.' }, 500),
   )
   return app
+}
+
+/** One provider check for every workspace. The hourly trigger calls it. */
+export async function runAiChecks(env: Env): Promise<void> {
+  const db = env.DB
+  const ai = aiConfig(env)
+  if (!db || !ai) return
+  await ensureSchema(db)
+  const workspaces = await db
+    .prepare('SELECT id FROM workspaces')
+    .all<{ id: string }>()
+  for (const workspace of workspaces.results) {
+    const model = modelFor(await loadSettings(db, workspace.id), ai)
+    const check = await checkProvider(ai, model)
+    await saveAiStatus(db, workspace.id, {
+      ok: check.ok,
+      status: check.status,
+      message: check.ok ? '' : check.message,
+      model,
+    })
+    if (check.quota) await saveAiQuota(db, workspace.id, check.quota)
+  }
 }
 
 type MetaPayload = {

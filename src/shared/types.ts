@@ -50,10 +50,42 @@ export type Connection = {
   hasAppSecret: boolean
 }
 
+/** The allowance the provider reports in its answer headers. */
+export type AiQuota = {
+  requestsLimit: number | null
+  requestsRemaining: number | null
+  tokensLimit: number | null
+  tokensRemaining: number | null
+  /** Provider text such as "2m59.56s", or empty. */
+  resetRequests: string
+  resetTokens: string
+  /** When these numbers arrived. */
+  at: number
+}
+
+/** The newest answer of the AI provider, as the panel shows it. */
+export type AiCheck = {
+  ok: boolean
+  status: number | null
+  model: string
+  message: string
+  at: number
+}
+
 export type WorkspaceState = {
   settings: Settings
   connection: Connection
-  ai: { configured: boolean; model: string; baseUrl: string }
+  ai: {
+    configured: boolean
+    /** The model the next reply uses. */
+    model: string
+    /** The model the owner typed in settings, if any. */
+    savedModel: string
+    baseUrl: string
+    lastCheck: AiCheck | null
+    /** The newest remaining allowance, or null before the first answer. */
+    quota: AiQuota | null
+  }
   webhook: { path: string; verifyToken: boolean; appSecret: boolean }
 }
 
